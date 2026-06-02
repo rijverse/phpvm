@@ -1,12 +1,12 @@
 #!/bin/bash
-# phpvm - PHP Version Manager v2.6.0
+# phpvm - PHP Version Manager v2.6.1
 
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 3) )); then
     echo "phpvm requires bash 4.3+. Current: ${BASH_VERSION}" >&2
     exit 1
 fi
 
-VERSION="2.6.0"
+VERSION="2.6.1"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -433,16 +433,21 @@ cmd_current() {
     # Distinct from "no hook installed", here the hook exists but this shell
     # never sourced it (common after a fresh install in an already-open shell).
     if [[ -n "$shell_pin" || -n "$auto_pin" ]]; then
-        local _hook_dir _shim
+        local _hook_dir
         _hook_dir=$(detect_hook_dir 2>/dev/null || echo "")
-        _shim=""
-        [[ -n "$_hook_dir" ]] && _shim="${_hook_dir}/shims/php"
-        if [[ -n "$_shim" && -x "$_shim" && "$phpbin" != "$_shim" ]]; then
-            echo ""
-            echo -e "  ${YELLOW}!${NC} ${BOLD}Pin is set but inactive in this terminal${NC} ${DIM}(php resolves to ${phpbin:-none}, not the shim)${NC}"
-            echo -e "    ${DIM}Activate: source ${_hook_dir}/php-auto.bash  (zsh: php-auto.zsh, fish: php-auto.fish)${NC}"
-            echo -e "    ${DIM}Or just open a new terminal.${NC}"
-        fi
+        case "$(shim_status)" in
+            absent)
+                echo ""
+                echo -e "  ${YELLOW}!${NC} ${BOLD}Pin is set but inactive in this terminal${NC} ${DIM}(php resolves to ${phpbin:-none}, not the shim)${NC}"
+                echo -e "    ${DIM}Activate: source ${_hook_dir}/php-auto.bash  (zsh: php-auto.zsh, fish: php-auto.fish)${NC}"
+                echo -e "    ${DIM}Or just open a new terminal.${NC}"
+                ;;
+            shadowed)
+                echo ""
+                echo -e "  ${YELLOW}!${NC} ${BOLD}Pin set but the shim is shadowed${NC} ${DIM}(php resolves to ${phpbin:-none})${NC}"
+                echo -e "    ${DIM}Self-corrects on your next cd or 'phpvm shell ${shell_pin:-$auto_pin}'.${NC}"
+                ;;
+        esac
     fi
 }
 
@@ -605,20 +610,32 @@ cmd_sh_shell() {
     fi
     echo "echo 'phpvm: pinned this terminal to PHP ${ver}.' >&2"
 
-    # Hint when the shim is not actually intercepting `php` in the caller's
-    # PATH: the pin is set, but php still resolves elsewhere so the version
-    # change is invisible. Common when the user already had a terminal open
-    # before installing the hook.
-    local hook_dir shim_path cur_php
-    hook_dir=$(detect_hook_dir 2>/dev/null || echo "")
-    shim_path=""
-    [[ -n "$hook_dir" ]] && shim_path="${hook_dir}/shims/php"
-    cur_php=$(command -v php 2>/dev/null || echo "")
-    if [[ -n "$shim_path" && -x "$shim_path" && "$cur_php" != "$shim_path" ]]; then
-        echo "echo 'phpvm: ! shim not on PATH in this terminal, so php still resolves to ${cur_php:-(none)}.' >&2"
-        echo "echo '  Activate now: source ${hook_dir}/php-auto.bash  (zsh: php-auto.zsh, fish: php-auto.fish)' >&2"
-        echo "echo '  Or just open a new terminal.' >&2"
-    fi
+    # Make the pin take effect in THIS terminal even when the shim is not
+    # currently winning the PATH race.
+    case "$(shim_status)" in
+        shadowed)
+            # shim dir is on PATH but a non-shim php precedes it (a profile
+            # re-prepended /usr/bin after our hook ran). Repair the caller's PATH
+            # right here via the hook's own function, so php resolves to the shim
+            # immediately, with no new terminal needed. The wrapper that routed us
+            # here is from the same hook file that defines _phpvm_path_fix, so the
+            # guard normally passes. An older hook silently skips it.
+            if [[ "$fish" == "true" ]]; then
+                echo "functions -q _phpvm_path_fix; and _phpvm_path_fix"
+            else
+                echo "command -v _phpvm_path_fix >/dev/null 2>&1 && _phpvm_path_fix"
+            fi
+            ;;
+        absent)
+            # shim dir not on PATH at all: the hook is not loaded in this shell,
+            # so the pin cannot take effect yet. Point the user at it.
+            local hook_dir
+            hook_dir=$(detect_hook_dir 2>/dev/null || echo "")
+            echo "echo 'phpvm: ! shell hook not loaded in this terminal, so the pin has no effect yet.' >&2"
+            [[ -n "$hook_dir" ]] && echo "echo '  Activate now: source ${hook_dir}/php-auto.bash  (zsh: php-auto.zsh, fish: php-auto.fish)' >&2"
+            echo "echo '  Or just open a new terminal.' >&2"
+            ;;
+    esac
 }
 
 # Direct-invoke fallback. The wrapper intercepts `shell` and routes it through
@@ -860,13 +877,59 @@ _assemble_packages() {
 }
 
 detect_hook_dir() {
+    local d=""
     if [[ -d /etc/phpvm ]]; then
-        echo /etc/phpvm
+        d=/etc/phpvm
     elif [[ -d "$HOME/.phpvm" ]]; then
-        echo "$HOME/.phpvm"
+        d="$HOME/.phpvm"
     else
         return 1
     fi
+    # canonicalize: the shell hooks put the symlink-resolved dir on PATH (zsh
+    # `:A`, bash `cd…pwd`, fish `status -f`), so an unresolved $HOME/.phpvm here
+    # would not string-match the PATH entry on a symlinked HOME -> false "shim
+    # inactive" warnings. Resolve to the same canonical form.
+    ( cd "$d" 2>/dev/null && pwd -P ) || echo "$d"
+}
+
+# Canonicalize a path (resolve symlinks + ..). Falls back to the input when no
+# resolver is available, so callers always get something printable.
+_phpvm_realpath() {
+    local p="$1"
+    [[ -z "$p" ]] && return 1
+    if command -v realpath >/dev/null 2>&1; then
+        realpath -- "$p" 2>/dev/null && return 0
+    fi
+    readlink -f -- "$p" 2>/dev/null && return 0
+    echo "$p"
+}
+
+# Single source of truth for "is the shim intercepting php in this terminal?".
+# Prints exactly one token:
+#   active   - shim exists, its dir is on PATH, and php resolves to it
+#   shadowed - shim dir on PATH but php resolves to a non-shim binary ahead of it
+#   absent   - shim exists but its dir is not on PATH (hook not loaded here)
+#   noshim   - shim missing / not executable (broken or no install)
+# Used by cmd_sh_shell, cmd_current, and cmd_doctor so the three stay consistent.
+shim_status() {
+    local hook_dir shim shim_dir cur_php
+    hook_dir=$(detect_hook_dir 2>/dev/null) || { echo "noshim"; return; }
+    shim="${hook_dir}/shims/php"
+    shim_dir="${hook_dir}/shims"
+    [[ -x "$shim" ]] || { echo "noshim"; return; }
+
+    cur_php=$(command -v php 2>/dev/null || true)
+    if [[ -n "$cur_php" ]]; then
+        if [[ "$cur_php" == "$shim" ]] \
+           || [[ "$(_phpvm_realpath "$cur_php")" == "$(_phpvm_realpath "$shim")" ]]; then
+            echo "active"; return
+        fi
+    fi
+
+    case ":${PATH}:" in
+        *":${shim_dir}:"*) echo "shadowed" ;;
+        *)                 echo "absent" ;;
+    esac
 }
 
 resolve_shell() {
@@ -1271,21 +1334,28 @@ cmd_doctor() {
             _doc_info "Fix: re-run install.sh"
         fi
 
-        # shims dir on PATH is the proxy for "hook active in this shell": the
-        # phpvm() function itself can't be seen from a subprocess, but the hook
-        # prepends this dir, and PATH is inherited.
-        local shims_dir="${hook_dir}/shims"
-        if [[ ":${PATH}:" == *":${shims_dir}:"* ]]; then
-            _doc_ok "Shims dir on PATH (per-shell switching active)"
-            local active_php
-            active_php=$(command -v php 2>/dev/null)
-            [[ "$active_php" == "${shims_dir}/php" ]] \
-                && _doc_info "php resolves to the shim" \
-                || _doc_info "php resolves to ${active_php:-nothing} (a non-shim php precedes it on PATH)"
-        else
-            _doc_warn "Shims dir not on PATH, so phpvm shell won't affect this terminal"
-            _doc_info "Fix: phpvm --enable-hook, then open a new shell"
-        fi
+        # shim_status is the shared check: the phpvm() function itself can't be
+        # seen from a subprocess, but the hook prepends the shim dir to PATH and
+        # PATH is inherited, so we reason from where `php` actually resolves.
+        local active_php
+        active_php=$(command -v php 2>/dev/null)
+        case "$(shim_status)" in
+            active)
+                _doc_ok "Shim active (php resolves to the shim)"
+                ;;
+            shadowed)
+                _doc_warn "Shim on PATH but shadowed: php resolves to ${active_php:-nothing}"
+                _doc_info "Self-corrects on next cd or 'phpvm shell <ver>'; or open a new shell"
+                ;;
+            absent)
+                _doc_warn "Shims dir not on PATH, so phpvm shell won't affect this terminal"
+                _doc_info "Fix: phpvm --enable-hook, then open a new shell"
+                ;;
+            noshim)
+                _doc_bad "Shim missing or not executable"
+                _doc_info "Fix: re-run install.sh"
+                ;;
+        esac
     else
         _doc_skip "No hook dir, shim unavailable"
     fi

@@ -173,21 +173,40 @@ else
     ok "round-trip eval test skipped (no installed PHP)"
 fi
 
-sep "sh-shell inactive-shim hint"
-# Force a PATH where the shim is NOT present, and verify the hint fires when an
-# install hook dir exists. We need a hook dir for detect_hook_dir; use ~/.phpvm
-# fixture path. Skip the hint check if no hook dir is detectable.
+sep "sh-shell hint when the shim is not winning the PATH race"
+# Two distinct states, exercised separately:
+#   (1) absent   - shim dir not on PATH at all -> "hook not loaded" hint
+#   (2) shadowed - shim dir on PATH but a non-shim php precedes it -> in-place
+#                  PATH repair call, NOT a misleading "shim not on PATH" warning
 if [[ -n "$inst" ]] && { [[ -d /etc/phpvm ]] || [[ -d "$HOME/.phpvm" ]]; }; then
-    # strip the shim dir from PATH so the hint fires
+    if [[ -d /etc/phpvm/shims ]]; then shimdir=/etc/phpvm/shims; else shimdir="$HOME/.phpvm/shims"; fi
+
+    # (1) absent: strip the shim dir from PATH so php cannot resolve to it
     sanitized=$(echo "$PATH" | tr ':' '\n' | grep -v '/phpvm/shims$' | paste -sd: -)
     out=$(PATH="$sanitized" bash "$PHPVM" sh-shell "$inst" 2>&1)
-    if [[ "$out" == *"shim not on PATH"* ]]; then
-        ok "sh-shell emits inactive-shim hint when shim is missing from PATH"
-    else
-        fail "sh-shell did not emit inactive-shim hint: ${out}"
-    fi
+    [[ "$out" == *"shell hook not loaded"* ]] \
+        && ok "sh-shell warns when the shim dir is absent from PATH" \
+        || fail "sh-shell did not warn on absent shim: ${out}"
+    [[ "$out" != *"shim not on PATH"* ]] \
+        && ok "sh-shell dropped the misleading 'shim not on PATH' wording" \
+        || fail "sh-shell still emits stale 'shim not on PATH' text: ${out}"
+
+    # (2) shadowed: shim dir present but after /usr/bin, so php resolves elsewhere
+    out=$(PATH="/usr/bin:${shimdir}:/bin" bash "$PHPVM" sh-shell "$inst" 2>&1)
+    [[ "$out" == *"_phpvm_path_fix"* ]] \
+        && ok "sh-shell emits an in-place PATH repair when the shim is shadowed" \
+        || fail "sh-shell did not emit repair on shadowed shim: ${out}"
+    [[ "$out" != *"shim not on PATH"* ]] \
+        && ok "sh-shell shadowed case is not a false 'shim not on PATH' warning" \
+        || fail "sh-shell shadowed case emitted stale warning: ${out}"
+
+    # (3) active: shim dir first -> no hint, no repair, just the pin + confirmation
+    out=$(PATH="${shimdir}:/usr/bin:/bin" bash "$PHPVM" sh-shell "$inst" 2>&1)
+    [[ "$out" != *"_phpvm_path_fix"* && "$out" != *"not loaded"* ]] \
+        && ok "sh-shell stays quiet when the shim already wins the PATH race" \
+        || fail "sh-shell emitted spurious output on active shim: ${out}"
 else
-    ok "inactive-shim hint test skipped (no installed PHP or hook dir)"
+    ok "shim-hint tests skipped (no installed PHP or hook dir)"
 fi
 
 sep "global (no version arg, expect usage error)"

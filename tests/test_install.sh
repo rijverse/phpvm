@@ -204,6 +204,36 @@ else
     rm -rf "$hook_tmpd"
 fi
 
+sep "runtime: cd-hook re-asserts the shim to PATH front (self-heal)"
+# A profile sourced AFTER the hook can demote the shim below /usr/bin. The
+# cd-hook must restore it to position 0 on the next directory change, so the pin
+# survives without opening a new terminal.
+for sh in bash zsh; do
+    hook="${ROOT}/shell/php-auto.${sh}"
+    if ! command -v "$sh" >/dev/null 2>&1; then
+        echo "  SKIP  ${sh} not installed"
+        continue
+    fi
+    heal_tmpd=$(mktemp -d)
+    mkdir -p "${heal_tmpd}/shims"
+    cp "$hook" "${heal_tmpd}/php-auto.${sh}"
+    : > "${heal_tmpd}/shims/php"; chmod +x "${heal_tmpd}/shims/php"
+
+    out=$("$sh" -c "
+        export PATH='/usr/bin:/bin'
+        source '${heal_tmpd}/php-auto.${sh}'
+        export PATH=\"/usr/bin:\$PATH\"   # simulate a late profile demoting the shim
+        _php_switcher_auto                # fire the cd-hook
+        printf 'FRONT=%s\n' \"\${PATH%%:*}\"
+    " 2>&1)
+    if [[ "$out" == *"FRONT=${heal_tmpd}/shims"* ]]; then
+        ok "${sh} cd-hook restores the shim to PATH front after demotion"
+    else
+        fail "${sh} cd-hook did not self-heal PATH: ${out}"
+    fi
+    rm -rf "$heal_tmpd"
+done
+
 echo ""
 echo "Results: ${pass} passed, ${fail} failed"
 [[ $fail -eq 0 ]]
