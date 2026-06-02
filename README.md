@@ -142,23 +142,31 @@ Other distros aren't supported: install PHP with your own package manager and ph
   <p><em>Two terminals, two PHP versions, no sudo.</em></p>
 </div>
 
-This is the everyday switch, and it's the default. `phpvm shell 8.2` changes PHP for **the current terminal only**, with no sudo and no effect on any other shell:
+**The everyday path is automatic, with no command to run.** With the shell hook enabled (the installer does this by default), each time you `cd` phpvm reads the project's `.php-version` (or `composer.json`'s `require.php`) and points `php` at the matching version, for that terminal only, no sudo. Leave the project and it falls back to the global default. Each terminal is independent, so two projects open side by side each get their own version:
 
 ```bash
-phpvm shell 8.2     # this terminal is now on 8.2
-phpvm shell 8.3     # ...and this one on 8.3, at the same time
-phpvm shell --unset # back to the project / global default
+cd ~/work/legacy-app   # .php-version says 7.4  -> php is 7.4 here
+cd ~/work/new-api      # composer wants ^8.2    -> php is 8.2 here
+cd ~                   # no project             -> back to the global default
 ```
 
-Two terminals can run two PHP versions at once. It works the way rbenv, pyenv, and asdf do: a tiny `php` shim on your `PATH` reads a `PHPVM_SHELL_VERSION` env var and execs the matching `/usr/bin/phpX.Y`. The shim and the `phpvm()` shell wrapper come from the shell hook, so this needs the hook enabled (the installer does that by default, or you can run `phpvm --enable-hook`).
+`phpvm shell` is the **manual override** for the current terminal, for when you want a version that differs from the project (or want to lock a plain directory to something specific). It sits above the auto layer:
 
-Resolution order, highest priority first:
+```bash
+phpvm shell 8.2     # force this terminal to 8.2, whatever the project says
+phpvm shell 8.3     # ...another terminal on 8.3 at the same time
+phpvm shell --unset # drop the override, back to the project / global default
+```
 
-1. **shell** pin from `phpvm shell` (`PHPVM_SHELL_VERSION`), sticky until you `--unset`
-2. **project** version from `.php-version` / `composer.json`, re-evaluated on every `cd`
-3. **global** default from `update-alternatives` (`/usr/bin/php`)
+Both paths use the same mechanism, the way rbenv, pyenv, and asdf do: a tiny `php` shim on your `PATH` execs the matching `/usr/bin/phpX.Y`. The cd-hook sets `PHPVM_AUTO_VERSION` for the project, and `phpvm shell` sets `PHPVM_SHELL_VERSION` for the override. The shim and the `phpvm()` wrapper come from the shell hook, so this needs it enabled (installer default, or `phpvm --enable-hook`).
 
-`phpvm --current` prints all three plus the effective one. A shell pin always wins, so an explicit `phpvm shell` is never silently overridden when you change directories.
+`phpvm --current` shows the three layers the shim checks, highest priority first, and the effective version:
+
+1. **shell**: your manual `phpvm shell` override (`PHPVM_SHELL_VERSION`). `not pinned` just means you have not set one, so the layer below is in charge.
+2. **project**: the auto version from `.php-version` / `composer.json`, set by the cd-hook and re-evaluated on every `cd`.
+3. **global**: the system default from `update-alternatives` (`/usr/bin/php`).
+
+The shim uses the first layer that is set, top down, so a `phpvm shell` override always wins over the project, and the project wins over global. That is why `shell: not pinned` next to `project: 8.2` is normal and correct: `php` is 8.2 because the project layer is doing its job, and you only need `phpvm shell` when you want to override it.
 
 When to reach for the others:
 
@@ -307,11 +315,11 @@ If you skip the sudoers rule, `phpvm global` just asks for a password the normal
 `--doctor` walks every subsystem so you can spot what's wrong without grepping logs. Sample output on a healthy install:
 
 ```
-phpvm --doctor  v2.6.0
+phpvm --doctor  v2.6.1
   user=alice  shell=bash  pwd=/home/alice/work/api
 
 ▸ CLI install
-  ✓ phpvm at /usr/local/bin/phpvm  (v2.6.0)
+  ✓ phpvm at /usr/local/bin/phpvm  (v2.6.1)
   ✓ bash 5.1.16(1)-release
 
 ▸ PHP runtimes

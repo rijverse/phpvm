@@ -3,6 +3,42 @@
 All notable changes to phpvm. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning
 is [SemVer](https://semver.org/).
 
+## [2.6.1] - 2026-06-02
+
+### Changed
+
+- Per-shell switching now **self-heals**. The shell hooks (bash/zsh/fish) previously forced the shim dir to the front
+  of `PATH` only at source time, so anything that re-prepended `/usr/bin` or `/bin` *after* the rc hook ran (login
+  profiles, `/etc/environment`, snap `profile.d` scripts, IDE-injected `PATH`) silently demoted the shim and the pin
+  stopped taking effect until a new terminal. The PATH-front logic is now a function, `_phpvm_path_fix`, re-asserted
+  from the cd-hook on every directory change. The case-guard makes the already-front case a no-op, so the per-`cd`
+  cost is negligible. When it does reorder `PATH`, it also drops the shell command-location cache (`hash -r` in bash,
+  `rehash` in zsh) so the next `php` runs from the restored order.
+- `phpvm shell <ver>` now **repairs the current terminal in place**. When the shim is on `PATH` but shadowed by
+  another `php`, the eval'd snippet calls `_phpvm_path_fix`, so the pin takes effect immediately, with no "open a new
+  terminal" step. The hint is reserved for the genuine case where the hook isn't loaded at all.
+
+### Fixed
+
+- Misleading and false "shim not on PATH" warning. The check in `phpvm shell` and `phpvm --current` said the shim was
+  *not on PATH* when it actually was, just shadowed by an earlier `php`, and used a brittle exact-string compare that
+  also misfired on symlinked `$HOME` / user installs (`~/.phpvm`). On those, `detect_hook_dir` returned an unresolved
+  path while the hooks put the symlink-resolved dir on `PATH`, so they never matched and the warning fired even when
+  switching worked. Replaced with a single `shim_status` helper (`active` / `shadowed` / `absent` / `noshim`) that
+  compares resolved paths and is shared by `phpvm shell`, `phpvm --current`, and `phpvm --doctor` so the three stay
+  consistent. `detect_hook_dir` now canonicalizes its result (`pwd -P`).
+- `tests/test_cli.sh`: the `sh-shell` shim-hint test now covers all three states. Absent gives the hook-not-loaded
+  hint, shadowed does an in-place repair with no stale wording, and active stays silent. `tests/test_install.sh`: new
+  runtime check that the cd-hook restores the shim to `PATH` front after a simulated late demotion, for both bash and
+  zsh.
+
+### Docs
+
+- Rewrote the "Per-shell switching" section of the README so the everyday flow is the automatic, project-driven
+  `cd`-switch (zero commands), and `phpvm shell` is presented as the manual per-terminal override that sits above it.
+  Documents the three layers `phpvm --current` reports and explains that `shell: not pinned` is normal when the
+  project layer is the one in charge.
+
 ## [2.6.0] - 2026-05-28
 
 ### Added
