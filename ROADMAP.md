@@ -1,8 +1,8 @@
 # phpvm Roadmap
 
-Detailed companion to the Roadmap checklist in [README.md](README.md). Items are
-in the same order as the README. The top two are fully specced, and the rest are
-idea-stage notes so the whole picture lives in one place.
+Detailed companion to the [README](README.md) Roadmap. The two shipped items
+(#1, #2) are documented as-built. The rest are idea-stage notes so the whole
+picture lives in one place.
 
 ## Status overview
 
